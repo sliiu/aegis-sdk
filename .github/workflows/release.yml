@@ -163,6 +163,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.build-and-pack.outputs.release_tag }}
           IS_PRERELEASE: ${{ needs.build-and-pack.outputs.is_prerelease }}
           TARGET_SHA: ${{ github.sha }}
