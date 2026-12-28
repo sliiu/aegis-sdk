@@ -140,7 +140,7 @@ jobs:
             echo "::error::NPM_TOKEN secret is not configured. Add NPM_TOKEN under GitHub Settings -> Secrets and variables -> Actions -> Secrets to publish @sliiu/aegis-sdk to npmjs."
             exit 1
           fi
-          TGZ="$(ls sdk-tarball/sliiu-aegis-sdk-*.tgz | head -n 1)"
+          TGZ="$(realpath "$(ls sdk-tarball/sliiu-aegis-sdk-*.tgz | head -n 1)")"
           NPM_TAG="latest"
           if [ "${IS_PRERELEASE}" = "true" ] || echo "${TGZ}" | grep -Eq -- '-(alpha|beta|rc|next)'; then
             NPM_TAG="next"
