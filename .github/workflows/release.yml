@@ -112,11 +112,12 @@ jobs:
           retention-days: 14
 
   publish-npm:
-    name: Publish to npmjs
+    name: Publish to npmjs (Trusted Publishing OIDC)
     needs: build-and-pack
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Download SDK artifact
         uses: actions/download-artifact@v4
@@ -124,22 +125,18 @@ jobs:
           name: aegis-sdk-release
           path: sdk-tarball
 
-      - name: Setup Node.js for npmjs publish
+      - name: Setup Node.js 24 (npm 11+ with OIDC Trusted Publishing)
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Publish @sliiu/aegis-sdk to npmjs
+      - name: Publish @sliiu/aegis-sdk to npmjs via OIDC
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           IS_PRERELEASE: ${{ needs.build-and-pack.outputs.is_prerelease }}
         run: |
           set -euo pipefail
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "::error::NPM_TOKEN secret is not configured. Add NPM_TOKEN under GitHub Settings -> Secrets and variables -> Actions -> Secrets to publish @sliiu/aegis-sdk to npmjs."
-            exit 1
-          fi
+          npm --version
           TGZ="$(realpath "$(ls sdk-tarball/sliiu-aegis-sdk-*.tgz | head -n 1)")"
           NPM_TAG="latest"
           if [ "${IS_PRERELEASE}" = "true" ] || echo "${TGZ}" | grep -Eq -- '-(alpha|beta|rc|next)'; then
