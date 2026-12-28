@@ -1,0 +1,186 @@
+name: Release SDK (@sliiu/aegis-sdk)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.1.0)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as prerelease and publish under npm next tag'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-sdk-${{ github.ref }}-${{ inputs.tag || 'ref' }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '22'
+  PNPM_VERSION: '9.0.0'
+
+jobs:
+  build-and-pack:
+    name: Build, Test & Pack @sliiu/aegis-sdk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve release tag & sync package.json version
+        id: meta
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease || false }}
+        run: |
+          set -euo pipefail
+          TAG="${RAW_TAG#refs/tags/}"
+          if [[ "${TAG}" != v* ]]; then
+            TAG="v${TAG}"
+          fi
+          TAG_VER="${TAG#v}"
+          IS_PRERELEASE="false"
+          if [ "${INPUT_PRERELEASE}" = "true" ] || echo "${TAG_VER}" | grep -Eq -- '-(alpha|beta|rc|next)'; then
+            IS_PRERELEASE="true"
+          fi
+
+          if echo "${TAG_VER}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            TAG_VER="${TAG_VER}" node -e "
+              const fs = require('node:fs');
+              const p = 'package.json';
+              const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
+              pkg.version = process.env.TAG_VER;
+              fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + '\n');
+            "
+            echo "Synced package.json version to ${TAG_VER}"
+          else
+            echo "Keeping existing version in package.json (tag: ${TAG})"
+          fi
+
+          echo "release_tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Typecheck, build & test (ESM + CJS)
+        run: |
+          pnpm run typecheck
+          pnpm run build
+          pnpm run test
+
+      - name: Pack npm tarball & checksum
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          npm pack --pack-destination dist-release
+          (cd dist-release && sha256sum sliiu-aegis-sdk-*.tgz > SHA256SUMS.txt)
+          cat dist-release/SHA256SUMS.txt
+
+      - name: Upload SDK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aegis-sdk-release
+          path: |
+            dist-release/sliiu-aegis-sdk-*.tgz
+            dist-release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-npm:
+    name: Publish to npmjs
+    needs: build-and-pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download SDK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: aegis-sdk-release
+          path: sdk-tarball
+
+      - name: Setup Node.js for npmjs publish
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Publish @sliiu/aegis-sdk to npmjs
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          IS_PRERELEASE: ${{ needs.build-and-pack.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_TOKEN secret is not configured. Add NPM_TOKEN under GitHub Settings -> Secrets and variables -> Actions -> Secrets to publish @sliiu/aegis-sdk to npmjs."
+            exit 1
+          fi
+          TGZ="$(ls sdk-tarball/sliiu-aegis-sdk-*.tgz | head -n 1)"
+          NPM_TAG="latest"
+          if [ "${IS_PRERELEASE}" = "true" ] || echo "${TGZ}" | grep -Eq -- '-(alpha|beta|rc|next)'; then
+            NPM_TAG="next"
+          fi
+          npm publish "${TGZ}" --access public --tag "${NPM_TAG}"
+
+  publish-github-release:
+    name: Publish GitHub Release
+    needs: build-and-pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download SDK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: aegis-sdk-release
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build-and-pack.outputs.release_tag }}
+          IS_PRERELEASE: ${{ needs.build-and-pack.outputs.is_prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TGZ="$(ls release-assets/sliiu-aegis-sdk-*.tgz | head -n 1)"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              "${TGZ}" \
+              release-assets/SHA256SUMS.txt \
+              --clobber
+          else
+            FLAGS=(--generate-notes --title "${RELEASE_TAG}" --target "${TARGET_SHA}")
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              FLAGS+=(--prerelease)
+            fi
+            gh release create "${RELEASE_TAG}" \
+              "${TGZ}" \
+              release-assets/SHA256SUMS.txt \
+              "${FLAGS[@]}"
+          fi
